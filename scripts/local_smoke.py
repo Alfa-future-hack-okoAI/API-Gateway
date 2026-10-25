@@ -4,14 +4,16 @@
 The script builds and launches the real API-Gateway and Insight-Service binaries.
 It binds only to 127.0.0.1 and does not contact Keycloak, production services, or
 external model providers. No request bodies, tokens, or fixture contents are
-printed. Runtime settings are supplied through LISTEN_ADDR, ACCOUNT_URL,
-BUSINESS_IMPACT_URL, INSIGHT_URL, BI_URL, and ML_URL.
+printed. Runtime settings are supplied through SMOKE_DATABASE_URL, LISTEN_ADDR,
+ACCOUNT_URL, BUSINESS_IMPACT_URL, INSIGHT_URL, BI_URL, and ML_URL. Offline builds
+use the pre-populated Go module cache selected by SMOKE_GOMODCACHE.
 """
 
 from __future__ import annotations
 
 import base64
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -22,8 +24,9 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 
 GATEWAY_DIR = Path(__file__).resolve().parents[1]
@@ -40,9 +43,9 @@ TRUSTED_ROLE = "генеральный директор"
 CHAT_MESSAGE = "Explain the synthetic card without adding outside context."
 SNAPSHOT_MARKER = "synthetic-snapshot-marker-not-for-ml"
 
-CHAT_IDEMPOTENCY_KEY = "00000000-0000-4000-8000-000000000004"
-REANALYZE_IDEMPOTENCY_KEY = "00000000-0000-4000-8000-000000000005"
-REANALYZE_NEW_KEY = "00000000-0000-4000-8000-000000000006"
+CHAT_IDEMPOTENCY_KEY = str(uuid.uuid4())
+REANALYZE_IDEMPOTENCY_KEY = str(uuid.uuid4())
+REANALYZE_NEW_KEY = str(uuid.uuid4())
 
 AUTHORIZED_TOKEN = "e30." + base64.urlsafe_b64encode(
     json.dumps({"sub": USER_ID}, separators=(",", ":")).encode("utf-8")
@@ -612,6 +615,10 @@ def make_ml_handler(state: SharedState) -> type[BaseHTTPRequestHandler]:
                     and set(value) == exact_fields,
                 )
                 state.set_flag("ml_chat_message_exact", value.get("message") == CHAT_MESSAGE)
+                state.set_flag(
+                    "ml_chat_conversation_state_not_forwarded",
+                    not any(key.lower() in {"history", "conversation_id", "conversationid"} for key in value),
+                )
                 state.set_flag("ml_chat_snapshot_not_forwarded", SNAPSHOT_MARKER.encode("utf-8") not in raw)
                 send_json(
                     self,
@@ -695,11 +702,47 @@ def runtime_env(tmp: Path, extra: dict[str, str]) -> dict[str, str]:
     }
 
 
-def build_env(tmp: Path) -> dict[str, str]:
+def isolated_smoke_database_url() -> str:
+    database_url = os.environ.get("SMOKE_DATABASE_URL", "")
+    if not database_url:
+        raise SmokeFailure(
+            "SMOKE_DATABASE_URL is required and must point to an isolated disposable local PostgreSQL test database"
+        )
+    try:
+        parsed = urlsplit(database_url)
+        hostname = parsed.hostname
+        _ = parsed.port
+        address = ipaddress.ip_address(hostname) if hostname and hostname != "localhost" else None
+    except ValueError:
+        raise SmokeFailure(
+            "SMOKE_DATABASE_URL must be a valid PostgreSQL URL using a loopback host for an isolated test database"
+        ) from None
+    is_loopback = hostname == "localhost" or (address is not None and address.is_loopback)
+    if parsed.scheme.lower() not in {"postgres", "postgresql"} or not is_loopback or not parsed.path.strip("/"):
+        raise SmokeFailure(
+            "SMOKE_DATABASE_URL must use postgres:// or postgresql://, a loopback host, and a database name"
+        )
+    return database_url
+
+
+def isolated_go_module_cache() -> Path:
+    module_cache = os.environ.get("SMOKE_GOMODCACHE", "")
+    if not module_cache:
+        raise SmokeFailure(
+            "SMOKE_GOMODCACHE is required and must point to a pre-populated Go module cache; smoke builds offline and does not download modules"
+        )
+    try:
+        resolved = Path(module_cache).expanduser().resolve(strict=True)
+    except OSError:
+        raise SmokeFailure("SMOKE_GOMODCACHE must point to an existing pre-populated Go module cache directory") from None
+    if not resolved.is_dir():
+        raise SmokeFailure("SMOKE_GOMODCACHE must point to an existing pre-populated Go module cache directory")
+    return resolved
+
+
+def build_env(tmp: Path, modules: Path) -> dict[str, str]:
     cache = tmp / "go-cache"
-    modules = tmp / "go-mod-cache"
     cache.mkdir(exist_ok=True)
-    modules.mkdir(exist_ok=True)
     return runtime_env(
         tmp,
         {
@@ -742,6 +785,8 @@ def build_binary(
     except OSError as exc:
         raise SmokeFailure(f"{label} build could not start ({type(exc).__name__})") from None
     if result.returncode != 0 or not output.is_file():
+        if label == "Insight":
+            raise SmokeFailure("Insight build failed; verify the offline module cache and Insight source tree")
         raise SmokeFailure(f"{label} build failed")
 
 
@@ -765,12 +810,16 @@ def start_process(
     probe_path: str,
     label: str,
     processes: list[subprocess.Popen[bytes]],
+    listen_address: str | None = None,
 ) -> tuple[subprocess.Popen[bytes], str]:
-    for _ in range(3):
-        port = reserve_port()
-        service_url = f"http://127.0.0.1:{port}"
+    attempts = 1 if listen_address is not None else 3
+    for _ in range(attempts):
+        address = listen_address or f"127.0.0.1:{reserve_port()}"
+        if not address.startswith("127.0.0.1:"):
+            raise SmokeFailure(f"{label} restart address was not loopback")
+        service_url = f"http://{address}"
         process_env = dict(env)
-        process_env["LISTEN_ADDR"] = f"127.0.0.1:{port}"
+        process_env["LISTEN_ADDR"] = address
         try:
             process = subprocess.Popen(
                 [str(binary)],
@@ -804,8 +853,10 @@ def start_gateway_and_insight(
     account: ManagedServer,
     bi: ManagedServer,
     ml: ManagedServer,
+    database_url: str,
+    module_cache: Path,
     processes: list[subprocess.Popen[bytes]],
-) -> tuple[str, str]:
+) -> tuple[str, str, subprocess.Popen[bytes], Path, dict[str, str]]:
     runtime_home = tmp / "runtime-home"
     runtime_home.mkdir(exist_ok=True)
     insight_env = runtime_env(
@@ -813,6 +864,7 @@ def start_gateway_and_insight(
         {
             "BI_URL": bi.url,
             "ML_URL": ml.url,
+            "DATABASE_URL": database_url,
             "HTTP_TIMEOUT": "3s",
             "ML_TIMEOUT": "3s",
             "MAX_JSON_BYTES": str(MAX_RESPONSE_BYTES),
@@ -820,16 +872,16 @@ def start_gateway_and_insight(
     )
     insight_binary = tmp / "insight"
     gateway_binary = tmp / "gateway"
-    cache_env = build_env(tmp)
+    cache_env = build_env(tmp, module_cache)
     build_binary(INSIGHT_DIR, "./cmd/insight", insight_binary, cache_env, "Insight", 60.0)
     print("PASS build Insight")
     build_binary(GATEWAY_DIR, ".", gateway_binary, cache_env, "Gateway", 60.0)
     print("PASS build Gateway")
 
     insight_process, insight_url = start_process(
-        insight_binary, insight_env, "/healthz", "Insight", processes
+        insight_binary, insight_env, "/readyz", "Insight", processes
     )
-    del insight_process
+    insight_env["LISTEN_ADDR"] = f"127.0.0.1:{urlsplit(insight_url).port}"
     gateway_env = runtime_env(
         runtime_home,
         {
@@ -847,7 +899,7 @@ def start_gateway_and_insight(
         gateway_binary, gateway_env, "/healthz", "Gateway", processes
     )
     del gateway_process
-    return gateway_url, insight_url
+    return gateway_url, insight_url, insight_process, insight_binary, insight_env
 
 
 def chat_body() -> bytes:
@@ -886,7 +938,7 @@ def post_gateway(
     return local_request(gateway_url, path, method="POST", body=body, headers=headers)
 
 
-def run_smoke(tmp: Path) -> None:
+def run_smoke(tmp: Path, database_url: str, module_cache: Path) -> None:
     state = SharedState()
     servers: list[ManagedServer] = []
     processes: list[subprocess.Popen[bytes]] = []
@@ -898,7 +950,9 @@ def run_smoke(tmp: Path) -> None:
         ml = start_server(make_ml_handler(state))
         servers.append(ml)
 
-        gateway_url, _ = start_gateway_and_insight(tmp, account, bi, ml, processes)
+        gateway_url, insight_url, insight_process, insight_binary, insight_env = start_gateway_and_insight(
+            tmp, account, bi, ml, database_url, module_cache, processes
+        )
 
         account_response = local_request(
             gateway_url,
@@ -950,8 +1004,11 @@ def run_smoke(tmp: Path) -> None:
         require(
             "/v1/chat" in paths_spec
             and "/v1/cards/{card_id}/reanalyze" in paths_spec
+            and "/v1/conversations" in paths_spec
+            and any(str(path).startswith("/v1/conversations/") for path in paths_spec)
+            and any(str(path).startswith("/v1/conversations/") and str(path).endswith("/history") for path in paths_spec)
             and not any(str(path).startswith("/api/insight-service/") for path in paths_spec),
-            "Insight OpenAPI paths are missing or double-prefixed",
+            "Insight OpenAPI chat, reanalysis, or conversation paths are missing or double-prefixed",
         )
         print("PASS Gateway docs catalogue and prefix-aware Insight OpenAPI")
 
@@ -983,7 +1040,86 @@ def run_smoke(tmp: Path) -> None:
         )
         require(state.flag("ml_chat_identity_valid"), "ML did not receive the trusted Account identity")
         require(state.flag("ml_chat_message_exact"), "ML message was changed")
+        require(
+            state.flag("ml_chat_conversation_state_not_forwarded"),
+            "Insight forwarded conversation history or conversation ID to ML",
+        )
         require(state.flag("ml_chat_snapshot_not_forwarded"), "BI snapshot was concatenated into the ML message")
+
+        conversation_id = chat_response.headers.get("x-conversation-id")
+        if not conversation_id:
+            candidate = chat_result.get("conversation_id") or chat_result.get("conversationId")
+            conversation_id = candidate if isinstance(candidate, str) else None
+        require(bool(conversation_id), "Insight chat omitted its conversation ID")
+        conversation_path = "/api/insight-service/v1/conversations/" + quote(conversation_id or "", safe="")
+        owner_headers = {"Authorization": AUTHORIZED_HEADER}
+        conversation_list = local_request(
+            gateway_url,
+            "/api/insight-service/v1/conversations?"
+            + urlencode({"company_id": COMPANY_ID, "limit": "20"}),
+            headers=owner_headers,
+        )
+        require_status(conversation_list, 200, "Conversation list")
+        require(
+            conversation_id.encode("utf-8") in conversation_list.body,
+            "new chat was absent from conversation list",
+        )
+        conversation_metadata = local_request(
+            gateway_url,
+            conversation_path + "?" + urlencode({"company_id": COMPANY_ID}),
+            headers=owner_headers,
+        )
+        require_status(conversation_metadata, 200, "Conversation metadata")
+        history_query = urlencode({"company_id": COMPANY_ID, "after_sequence": "0", "limit": "20"})
+        history_before_restart = local_request(
+            gateway_url,
+            conversation_path + "/history?" + history_query,
+            headers=owner_headers,
+        )
+        require_status(history_before_restart, 200, "Conversation history before restart")
+        require(
+            CHAT_MESSAGE.encode("utf-8") in history_before_restart.body
+            and b"synthetic response" in history_before_restart.body,
+            "conversation history omitted the chat turns",
+        )
+        ml_after_chat = state.ml_work_count()
+
+        stop_process(insight_process)
+        insight_process, restarted_url = start_process(
+            insight_binary,
+            insight_env,
+            "/readyz",
+            "Insight restart",
+            processes,
+            listen_address=insight_env["LISTEN_ADDR"],
+        )
+        require(restarted_url == insight_url, "Insight did not restart on its original listener address")
+        history_after_restart = local_request(
+            gateway_url,
+            conversation_path + "/history?" + history_query,
+            headers=owner_headers,
+        )
+        require_status(history_after_restart, 200, "Conversation history after restart")
+        require(
+            history_after_restart.body == history_before_restart.body,
+            "conversation history did not survive Insight restart",
+        )
+        chat_replay = post_gateway(
+            gateway_url,
+            "/api/insight-service/v1/chat",
+            chat_body(),
+            CHAT_IDEMPOTENCY_KEY,
+        )
+        require_status(chat_replay, 200, "Chat idempotency replay after restart")
+        require(chat_replay.body == chat_response.body, "chat replay after restart changed its original response")
+        original_conversation_header = chat_response.headers.get("x-conversation-id")
+        if original_conversation_header:
+            require(
+                chat_replay.headers.get("x-conversation-id") == original_conversation_header,
+                "chat replay after restart changed its conversation header",
+            )
+        require(state.ml_work_count() == ml_after_chat, "chat replay after restart performed additional ML work")
+        print("PASS persistent conversation history and durable chat replay after Insight restart")
         print("PASS Gateway → Insight → BI snapshot → ML chat and response provenance")
 
         baseline_ml = state.ml_work_count()
@@ -1109,8 +1245,10 @@ def main() -> int:
         print("FAIL expected Gateway and Insight checkouts under sibling repos directories", file=sys.stderr)
         return 1
     try:
+        database_url = isolated_smoke_database_url()
+        module_cache = isolated_go_module_cache()
         with tempfile.TemporaryDirectory(prefix="alfa-local-smoke-") as raw_tmp:
-            run_smoke(Path(raw_tmp))
+            run_smoke(Path(raw_tmp), database_url, module_cache)
         print("RESULT local synthetic cross-service smoke passed")
         return 0
     except SmokeFailure as exc:

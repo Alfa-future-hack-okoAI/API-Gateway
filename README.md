@@ -40,7 +40,7 @@ CORS_ORIGINS=http://localhost:8080,http://localhost:5173 \
 go run .
 ```
 
-`LISTEN_ADDR` по умолчанию в примере — `127.0.0.1:8088`. Браузерные origin перечисляются в `CORS_ORIGINS` через запятую и сравниваются точно; `*` запрещён. Gateway не включает `Access-Control-Allow-Credentials`. Допустимые request headers: `Authorization`, `Content-Type`, `Idempotency-Key`, `X-Request-ID`. В ответе браузеру доступны `Content-Disposition`, `ETag` и `X-Request-ID`.
+`LISTEN_ADDR` по умолчанию в примере — `127.0.0.1:8088`. Браузерные origin перечисляются в `CORS_ORIGINS` через запятую и сравниваются точно; `*` запрещён. Gateway не включает `Access-Control-Allow-Credentials`. Допустимые request headers: `Authorization`, `Content-Type`, `Idempotency-Key`, `X-Request-ID`. В ответе браузеру доступны `Content-Disposition`, `ETag`, `X-Request-ID` и `X-Conversation-ID`.
 
 Время установления соединения — `CONNECT_TIMEOUT` (5s по умолчанию); `ACCOUNT_TIMEOUT` и `BUSINESS_IMPACT_TIMEOUT` — 60s, `INSIGHT_TIMEOUT` — 210s. Per-service timeout ограничивает запрос целиком и задаёт верхний предел ожидания response headers. `READ_HEADER_TIMEOUT`, `READ_TIMEOUT` и `IDLE_TIMEOUT` настраивают HTTP-сервер Gateway.
 
@@ -63,15 +63,17 @@ go test ./...
 go test -race ./...
 go build ./...
 docker compose config
+SMOKE_DATABASE_URL=postgres://smoke@127.0.0.1:5432/gateway_smoke?sslmode=disable \
+SMOKE_GOMODCACHE="$(go env GOMODCACHE)" \
 python3 scripts/local_smoke.py
 ```
 
-`scripts/local_smoke.py` требует Go и соседний checkout Insight-Service: каталоги `API-Gateway` и `Insight-Service` должны находиться рядом в `repos/`. Скрипт собирает и запускает оба сервиса, затем проверяет сквозные маршруты на синтетических Account/BI/ML HTTP upstream, привязанных к временным loopback ports. Он не обращается к Keycloak, реальным сервисам, credentials или model providers. Обычные Go-тесты тоже используют синтетические upstream; ни один из этих прогонов не является приёмкой интеграционного окружения.
+`scripts/local_smoke.py` требует Go, соседний checkout Insight-Service, `SMOKE_DATABASE_URL` с изолированной disposable PostgreSQL test database на loopback и `SMOKE_GOMODCACHE` с заранее заполненным Go module cache. Для подготовки зависимостей выполните `go mod download` в checkout Insight-Service, затем укажите путь к соответствующему module cache. Smoke собирает сервисы офлайн (`GOPROXY=off`, `GOSUMDB=off`) и сам не скачивает внешние модули. Без `SMOKE_DATABASE_URL` или `SMOKE_GOMODCACHE` он завершается с объяснением prerequisite; БД и cache по умолчанию не выбираются. Database URL передаётся только процессу Insight как `DATABASE_URL`; URL и пароль не выводятся. Скрипт собирает и запускает оба сервиса, затем проверяет Gateway-маршруты, synthetic-only Account/BI/ML вызовы, сохранение истории и replay идемпотентного запроса после реального перезапуска процесса Insight. Он не обращается к Keycloak, production services или model providers. Обычные Go-тесты тоже используют синтетические upstream; ни один из этих прогонов не является приёмкой интеграционного окружения.
 
 ## Зафиксированные исходные снимки для handoff
 
-- [Account-Service/dev](https://github.com/Alfa-future-hack-okoAI/Account-Service/tree/1ef2a1d8dd829e9d39191b7f03da347c8f46a647) — `1ef2a1d8dd829e9d39191b7f03da347c8f46a647`.
-- [Business-Impact-Service/dev](https://github.com/Alfa-future-hack-okoAI/Business-Impact-Service/tree/5a3c3e33844e5131282797057adaa888e1430fc7) — `5a3c3e33844e5131282797057adaa888e1430fc7`.
+- [Account-Service/dev](https://github.com/Alfa-future-hack-okoAI/Account-Service/tree/7c7029f99672eed18a769c41767b0188a6e4a1fd) — `7c7029f99672eed18a769c41767b0188a6e4a1fd`.
+- [Business-Impact-Service/dev](https://github.com/Alfa-future-hack-okoAI/Business-Impact-Service/tree/61ce33967a5f648241e6b2a884bbe40053e55b53) — `61ce33967a5f648241e6b2a884bbe40053e55b53`.
 - [ml/dev](https://github.com/Alfa-future-hack-okoAI/ml/tree/78619631103fc668a982c78e2a3ab540e2dd2c84) — `78619631103fc668a982c78e2a3ab540e2dd2c84`.
 - [ml/polish](https://github.com/Alfa-future-hack-okoAI/ml/tree/7d966a2fe3ece604da9d4b3645031f196abe9b3e) — `7d966a2fe3ece604da9d4b3645031f196abe9b3e`.
 - [product/main](https://github.com/Alfa-future-hack-okoAI/product/tree/7669086ec956337c46705e8a3af2234dd1673dc6) — `7669086ec956337c46705e8a3af2234dd1673dc6`.

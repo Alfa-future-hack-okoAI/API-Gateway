@@ -395,7 +395,8 @@ func TestCORSExactOriginAndPreflightHeaders(t *testing.T) {
 	gateway.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusNoContent || recorder.Header().Get("Access-Control-Allow-Origin") != "http://localhost:5173" ||
 		!strings.Contains(recorder.Header().Get("Access-Control-Allow-Headers"), "Idempotency-Key") ||
-		!strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), "Content-Disposition") {
+		!strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), "Content-Disposition") ||
+		!strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), "X-Conversation-ID") {
 		t.Fatalf("allowed preflight failed: status=%d headers=%v", recorder.Code, recorder.Header())
 	}
 	if recorder.Header().Get("Access-Control-Allow-Credentials") != "" {

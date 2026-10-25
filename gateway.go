@@ -371,7 +371,7 @@ func (g *Gateway) applyCORS(headers http.Header, r *http.Request) {
 		return
 	}
 	headers.Set("Access-Control-Allow-Origin", origin)
-	headers.Set("Access-Control-Expose-Headers", "Content-Disposition, ETag, X-Request-ID")
+	headers.Set("Access-Control-Expose-Headers", "Content-Disposition, ETag, X-Request-ID, X-Conversation-ID")
 	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" &&
 		isAllowedCORSMethod(r.Header.Get("Access-Control-Request-Method")) && areAllowedCORSHeaders(r.Header.Values("Access-Control-Request-Headers")) {
 		headers.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
