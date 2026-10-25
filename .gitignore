@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+*.log
+*.out
+*.test
+/api-gateway
+/API-Gateway
+/gateway
+/coverage
+/coverage.out
+*.exe
+*.dll
+*.so
+*.dylib
+__pycache__/
+*.py[cod]

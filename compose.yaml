@@ -1,0 +1,26 @@
+services:
+  api-gateway:
+    build: .
+    network_mode: host
+    environment:
+      LISTEN_ADDR: "${LISTEN_ADDR:-127.0.0.1:8088}"
+      ACCOUNT_URL: "${ACCOUNT_URL:-http://localhost:18400}"
+      BUSINESS_IMPACT_URL: "${BUSINESS_IMPACT_URL:-http://localhost:18500}"
+      INSIGHT_URL: "${INSIGHT_URL:-http://localhost:8082}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}"
+      MAX_BODY_BYTES: "${MAX_BODY_BYTES:-26214400}"
+      CONNECT_TIMEOUT: "${CONNECT_TIMEOUT:-5s}"
+      ACCOUNT_TIMEOUT: "${ACCOUNT_TIMEOUT:-60s}"
+      BUSINESS_IMPACT_TIMEOUT: "${BUSINESS_IMPACT_TIMEOUT:-60s}"
+      INSIGHT_TIMEOUT: "${INSIGHT_TIMEOUT:-210s}"
+      READ_HEADER_TIMEOUT: "${READ_HEADER_TIMEOUT:-5s}"
+      READ_TIMEOUT: "${READ_TIMEOUT:-120s}"
+      IDLE_TIMEOUT: "${IDLE_TIMEOUT:-60s}"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=16m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
