@@ -37,7 +37,7 @@ ACCOUNT_URL=http://localhost:18400 \
 BUSINESS_IMPACT_URL=http://localhost:18500 \
 INSIGHT_URL=http://localhost:8082 \
 CORS_ORIGINS=http://localhost:8080,http://localhost:5173 \
-go run .
+go run ./cmd/api-gateway
 ```
 
 `LISTEN_ADDR` по умолчанию в примере — `127.0.0.1:8088`. Браузерные origin перечисляются в `CORS_ORIGINS` через запятую и сравниваются точно; `*` запрещён. Gateway не включает `Access-Control-Allow-Credentials`. Допустимые request headers: `Authorization`, `Content-Type`, `Idempotency-Key`, `X-Request-ID`. В ответе браузеру доступны `Content-Disposition`, `ETag`, `X-Request-ID` и `X-Conversation-ID`.
@@ -63,12 +63,9 @@ go test ./...
 go test -race ./...
 go build ./...
 docker compose config
-SMOKE_DATABASE_URL=postgres://smoke@127.0.0.1:5432/gateway_smoke?sslmode=disable \
-SMOKE_GOMODCACHE="$(go env GOMODCACHE)" \
-python3 scripts/local_smoke.py
 ```
 
-`scripts/local_smoke.py` требует Go, соседний checkout Insight-Service, `SMOKE_DATABASE_URL` с изолированной disposable PostgreSQL test database на loopback и `SMOKE_GOMODCACHE` с заранее заполненным Go module cache. Для подготовки зависимостей выполните `go mod download` в checkout Insight-Service, затем укажите путь к соответствующему module cache. Smoke собирает сервисы офлайн (`GOPROXY=off`, `GOSUMDB=off`) и сам не скачивает внешние модули. Без `SMOKE_DATABASE_URL` или `SMOKE_GOMODCACHE` он завершается с объяснением prerequisite; БД и cache по умолчанию не выбираются. Database URL передаётся только процессу Insight как `DATABASE_URL`; URL и пароль не выводятся. Скрипт собирает и запускает оба сервиса, затем проверяет Gateway-маршруты, synthetic-only Account/BI/ML вызовы, сохранение истории и replay идемпотентного запроса после реального перезапуска процесса Insight. Он не обращается к Keycloak, production services или model providers. Обычные Go-тесты тоже используют синтетические upstream; ни один из этих прогонов не является приёмкой интеграционного окружения.
+Go-тесты используют синтетические upstream и не требуют внешних сервисов. Они не являются приёмкой интеграционного окружения.
 
 ## Зафиксированные исходные снимки для handoff
 
@@ -79,4 +76,4 @@ python3 scripts/local_smoke.py
 - [product/main](https://github.com/Alfa-future-hack-okoAI/product/tree/7669086ec956337c46705e8a3af2234dd1673dc6) — `7669086ec956337c46705e8a3af2234dd1673dc6`.
 - [product/polish](https://github.com/Alfa-future-hack-okoAI/product/tree/2b0efda81a0fcb35c72d25d0d7f0929cc0aeb889) — `2b0efda81a0fcb35c72d25d0d7f0929cc0aeb889`.
 
-UI/API endpoint handoff and source file links are in [FRONTEND_HANDOFF.md](FRONTEND_HANDOFF.md).
+UI/API endpoint handoff and source file links are in [docs/frontend.md](docs/frontend.md).

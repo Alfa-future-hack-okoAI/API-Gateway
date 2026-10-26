@@ -10,26 +10,28 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"alfa-future-hack/api-gateway/internal/gateway"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	cfg, err := LoadConfig()
+	cfg, err := gateway.LoadConfig()
 	if err != nil {
 		logger.Error("invalid gateway configuration", "error", err.Error())
 		os.Exit(2)
 	}
 
-	gateway, err := NewGateway(cfg, logger)
+	apiGateway, err := gateway.NewGateway(cfg, logger)
 	if err != nil {
 		logger.Error("invalid gateway configuration", "error", err.Error())
 		os.Exit(2)
 	}
-	defer gateway.Close()
+	defer apiGateway.Close()
 
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           gateway,
+		Handler:           apiGateway,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
